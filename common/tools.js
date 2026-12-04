@@ -310,7 +310,10 @@ const PAYLOAD_VIEWER_AUTO_FORMAT_LIMIT = 2 * 1024 * 1024;
 async function getPayloadViewerSettings() {
   try {
     const stored = await chrome.storage.local.get(PAYLOAD_VIEWER_STORAGE_KEY);
-    return { height: 0, fontSize: 14, wrap: true, ...(stored?.[PAYLOAD_VIEWER_STORAGE_KEY] || {}) };
+    const settings = { height: 0, fontSize: 14, wrap: true, ...(stored?.[PAYLOAD_VIEWER_STORAGE_KEY] || {}) };
+    // Older viewers persisted Ace's string options instead of booleans.
+    settings.wrap = settings.wrap !== false && settings.wrap !== "off";
+    return settings;
   } catch (error) {
     return { height: 0, fontSize: 14, wrap: true };
   }

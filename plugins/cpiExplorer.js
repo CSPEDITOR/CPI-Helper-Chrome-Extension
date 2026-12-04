@@ -38,7 +38,7 @@
 
         /** Saved-index policy: persistence is opt-in and always expires. */
         const SAVED_INDEX_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
-        const SAVED_INDEX_SCHEMA = 2;
+        const SAVED_INDEX_SCHEMA = 3;
         const PERSIST_PREF_KEY = "cpiExplorer.persistIndex";
 
         /** Keys / path suffixes that only carry UI data and are never indexed. */
@@ -410,10 +410,12 @@
             if (value === null || value === undefined) return;
             if (depth > MAX_DEPTH) return;
             if (UI_ONLY_SUFFIXES.some((suffix) => path.endsWith(suffix))) return;
+            // Skip the whole subtree, not only primitive leaves: a secret can
+            // be represented as an object or an array of nested values.
+            if (isSensitivePath(path)) return;
 
             // Primitive
             if (["string", "number", "boolean"].includes(typeof value)) {
-                if (isSensitivePath(path)) return;
                 result.push({ path: path || "value", value: sanitizeValue(value) });
                 return;
             }
@@ -662,7 +664,7 @@
 
         /**
          * Returns the saved index only if the user opted in, it is current
-         * (schema 2, which never contains sensitive values) and not expired.
+         * (schema 3, which excludes nested sensitive values) and not expired.
          * Anything else is deleted on the spot - this also purges copies
          * written by earlier versions of the plugin.
          */
@@ -1012,7 +1014,7 @@
             tenant = String(helper.tenant || window.location.host)
                 .replace(/^https?:\/\//i, "")
                 .split("/")[0];
-            baseUrl = `https://${tenant}/api/1.0/`;
+            baseUrl = `https://${tenant}/${helper.urlExtension || ""}api/1.0/`;
         }
 
         async function search(searchText) {

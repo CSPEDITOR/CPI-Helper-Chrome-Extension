@@ -70,6 +70,35 @@ test("classify: leading zeros and invalid dates stay text", () => {
   for (const [value, type] of [["0", "int"], ["-12", "int"], ["0.5", "decimal"], [".5", "decimal"], ["-2147483648", "int"], ["2147483648", "long"]]) assert.equal(cpihXsdClassify(value), type, value);
 });
 
+test("calendar-invalid dates stay strings, including dateTime values", () => {
+  for (const value of ["2025-02-29", "2024-02-30", "2024-04-31", "1900-02-29", "0000-01-01"]) {
+    assert.equal(cpihXsdClassify(value), "string", value);
+    assert.equal(cpihXsdClassify(value + "T10:30:00Z"), "string", value);
+    assert.ok(gen(`<r>${value}</r>`).xsd.includes('type="xs:string"'), value);
+  }
+  for (const value of ["2024-02-29", "2000-02-29", "2024-04-30", "0001-01-01"]) {
+    assert.equal(cpihXsdClassify(value), "date", value);
+    assert.equal(cpihXsdClassify(value + "T10:30:00+01:00"), "dateTime", value);
+  }
+});
+
+test("malformed names and attributes are rejected instead of losing sample data", () => {
+  for (const xml of [
+    '<r a=unquoted/>', '<r ignored/>', '<r a="1"junk="2"/>', '<r a="1" a="2"/>',
+    '<r xmlns:a="urn:q" xmlns:b="urn:q" a:id="1" b:id="2"/>',
+    '<r><1bad/></r>', '<r 1bad="1"/>', '<r xmlns:1bad="urn:q"/>', '<r a:b:c="1"/>',
+    '<r><:bad/></r>', '<r><a:/></r>', '<r/ >', '<r'
+  ]) assert.throws(() => gen(xml), /Invalid|Duplicate|Malformed|Unterminated/, xml);
+});
+
+test("XML names retain Unicode letters and namespaced attributes still work", () => {
+  const { xsd, warnings } = gen('<订单 xmlns:q="urn:q" q:编号="7" 属性="1"><élément>2</élément></订单>');
+  assert.ok(xsd.includes('name="订单"'));
+  assert.ok(xsd.includes('name="élément"'));
+  assert.ok(xsd.includes('name="属性"'));
+  assert.match(warnings[0], /q:编号/);
+});
+
 test("inferTypes off: everything is a string", () => {
   const { xsd } = gen('<r a="1"><v>1</v></r>', { inferTypes: false });
   assert.ok(!/xs:(int|decimal|boolean)/.test(xsd));

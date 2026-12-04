@@ -17,6 +17,15 @@ const CPIH_XSD_RUN_SEPARATOR = "\u0002";
 
 // ---------------------------------------------------------------- parsing
 
+// XML 1.0 NCName characters, without the colon reserved for namespace prefixes.
+const CPIH_XSD_NAME_START = "A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}";
+const CPIH_XSD_NCNAME = new RegExp(`^[${CPIH_XSD_NAME_START}][${CPIH_XSD_NAME_START}0-9.\\u00B7\\u0300-\\u036F\\u203F-\\u2040-]*$`, "u");
+
+function cpihXsdCheckName(name) {
+  const parts = name.split(":");
+  if (parts.length > 2 || parts.some((part) => !CPIH_XSD_NCNAME.test(part))) throw new Error(`Invalid XML name "${name}"`);
+}
+
 function cpihXsdDecodeEntities(text) {
   if (!text.includes("&")) return text;
   return text.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|amp|quot|apos);/g, (match, entity) => {
@@ -54,15 +63,27 @@ function cpihXsdParseXml(source) {
       case "open":
       case "selfclose": {
         if (top.element === document && document.children.length) throw new Error("The XML has more than one root element");
-        const body = token.value.replace(/^</, "").replace(/\s*\/?\s*>$/, "");
+        if (!token.value.endsWith(">")) throw new Error("Unterminated XML tag");
+        if (token.type === "selfclose" && !token.value.endsWith("/>")) throw new Error("Malformed self-closing XML tag");
+        const body = token.value.slice(1, token.type === "selfclose" ? -2 : -1);
         const qname = body.match(/^[^\s/>]+/)?.[0];
         if (!qname) throw new Error("Element without a name");
+        cpihXsdCheckName(qname);
         const scope = Object.create(top.scope);
         const rawAttributes = [];
-        const attributePattern = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-        let match;
-        while ((match = attributePattern.exec(body.slice(qname.length)))) {
+        const attributeNames = new Set();
+        // Consume every character: a searching regex silently skips unquoted values and stray attributes.
+        const attributePattern = /[\t\r\n ]+([^\s=]+)[\t\r\n ]*=[\t\r\n ]*(?:"([^"<]*)"|'([^'<]*)')/y;
+        attributePattern.lastIndex = qname.length;
+        while (attributePattern.lastIndex < body.length) {
+          const start = attributePattern.lastIndex;
+          if (/^[\t\r\n ]*$/.test(body.slice(start))) break;
+          const match = attributePattern.exec(body);
+          if (!match) throw new Error(`Malformed attribute in <${qname}>`);
           const name = match[1];
+          cpihXsdCheckName(name);
+          if (attributeNames.has(name)) throw new Error(`Duplicate attribute "${name}" in <${qname}>`);
+          attributeNames.add(name);
           const value = cpihXsdDecodeEntities(match[2] ?? match[3] ?? "");
           if (name === "xmlns") scope[""] = value;
           else if (name.startsWith("xmlns:")) scope[name.slice(6)] = value;
@@ -76,13 +97,22 @@ function cpihXsdParseXml(source) {
           if (!(prefix in scope)) throw new Error(`Namespace prefix "${prefix}" is not declared (${name})`);
           return { prefix, local, ns: scope[prefix] };
         };
-        const element = { ...resolve(qname, false), qname, attributes: rawAttributes.map((a) => ({ ...resolve(a.name, true), value: a.value })), children: [], text: "" };
+        const attributes = rawAttributes.map((a) => ({ ...resolve(a.name, true), value: a.value }));
+        const expandedNames = new Set();
+        for (const attribute of attributes) {
+          const key = attribute.ns + CPIH_XSD_KEY_SEPARATOR + attribute.local;
+          if (expandedNames.has(key)) throw new Error(`Duplicate attribute "${attribute.local}" in <${qname}>`);
+          expandedNames.add(key);
+        }
+        const element = { ...resolve(qname, false), qname, attributes, children: [], text: "" };
         top.element.children.push(element);
         if (token.type === "open") stack.push({ element, scope });
         break;
       }
       case "close": {
-        const name = token.value.slice(2, -1).trim();
+        if (!token.value.endsWith(">")) throw new Error("Unterminated XML closing tag");
+        const name = token.value.slice(2, -1).replace(/[\t\r\n ]+$/, "");
+        cpihXsdCheckName(name);
         if (top.element === document) throw new Error(`Closing tag </${name}> without an opening tag`);
         if (top.element.qname !== name) throw new Error(`Closing tag </${name}> does not match <${top.element.qname}>`);
         stack.pop();
@@ -102,6 +132,15 @@ const CPIH_XSD_TIMEZONE = "(?:Z|[+-](?:0\\d|1[0-3]):[0-5]\\d|[+-]14:00)?";
 const CPIH_XSD_DATE = "\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])";
 const CPIH_XSD_TIME = "(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?";
 
+function cpihXsdValidDate(value) {
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return year > 0 && day <= days[month - 1];
+}
+
 function cpihXsdClassify(value) {
   if (value === "true" || value === "false") return "boolean";
   // numbers with a leading zero (ids, zip codes, phone numbers) are text, a number type would lose the zero
@@ -113,8 +152,8 @@ function cpihXsdClassify(value) {
   }
   if (/^-?(?:(?:0|[1-9]\d*)\.\d+|\.\d+)$/.test(value)) return "decimal";
   if (/^-?(?:(?:0|[1-9]\d*)(?:\.\d+)?|\.\d+)[eE][+-]?\d+$/.test(value)) return "double";
-  if (new RegExp(`^${CPIH_XSD_DATE}${CPIH_XSD_TIMEZONE}$`).test(value)) return "date";
-  if (new RegExp(`^${CPIH_XSD_DATE}T${CPIH_XSD_TIME}${CPIH_XSD_TIMEZONE}$`).test(value)) return "dateTime";
+  if (new RegExp(`^${CPIH_XSD_DATE}${CPIH_XSD_TIMEZONE}$`).test(value) && cpihXsdValidDate(value)) return "date";
+  if (new RegExp(`^${CPIH_XSD_DATE}T${CPIH_XSD_TIME}${CPIH_XSD_TIMEZONE}$`).test(value) && cpihXsdValidDate(value)) return "dateTime";
   if (new RegExp(`^${CPIH_XSD_TIME}${CPIH_XSD_TIMEZONE}$`).test(value)) return "time";
   return "string";
 }
