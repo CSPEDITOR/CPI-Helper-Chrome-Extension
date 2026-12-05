@@ -543,8 +543,47 @@ var formatTrace = function (input, id, traceId, filename) {
   return result;
 };
 
+// Copy data from its source, rather than rendered text (which may be escaped or clipped).
+async function copyToClipboard(content, button) {
+  const originalLabel = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Copying...";
+  try {
+    const value = typeof content === "function" ? await content() : content;
+    await navigator.clipboard.writeText(typeof value === "string" ? value : JSON.stringify(value, null, 2));
+    showToast("Copied to clipboard.");
+  } catch (error) {
+    showToast("Unable to copy. Check clipboard permissions and try again.", "Copy failed", "warning");
+  } finally {
+    button.disabled = false;
+    button.innerHTML = originalLabel;
+  }
+}
+
+function createClipboardCopyButton(content, label = "Copy", title = "Copy all tab contents to clipboard") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ui button mini cpiHelper_copyTabBtn";
+  button.innerHTML = '<i class="copy icon"></i>';
+  button.appendChild(document.createTextNode(" " + label));
+  button.title = title;
+  button.onclick = async (event) => {
+    event.stopPropagation();
+    await copyToClipboard(content, button);
+  };
+  return button;
+}
+
+function withClipboardCopy(content, value) {
+  const container = document.createElement("div");
+  container.appendChild(createClipboardCopyButton(value));
+  if (typeof content === "string") container.insertAdjacentHTML("beforeend", content);
+  else container.appendChild(content);
+  return container;
+}
+
 var formatHeadersAndPropertiesToTable = function (inputList) {
-  inputList = inputList.sort(function (a, b) {
+  inputList = [...(inputList || [])].sort(function (a, b) {
     return a.Name.toLowerCase() > b.Name.toLowerCase() ? 1 : -1;
   });
 
@@ -552,14 +591,14 @@ var formatHeadersAndPropertiesToTable = function (inputList) {
     return '<div class="cpiHelper_infoPopUp_content">No elements found. If this should be part of the trace of an adapter step, try other tabs with same step Id on top of this popup.</div>';
   }
 
-  result = `<table class='ui basic striped selectable compact table'>
+  let result = `<table class='ui basic striped selectable compact table'>
   <thead><tr class="blue"><th>Name</th><th>Value</th></tr></thead>
   <tbody>`;
   inputList.forEach((item) => {
-    result += "<tr><td>" + htmlEscape(item.Name) + '</td><td style="word-break: break-all;">' + htmlEscape(item.Value) + "</td></tr>";
+    result += "<tr><td>" + htmlEscape(item.Name) + '</td><td style="word-break: break-all;">' + htmlEscape(String(item.Value ?? "")) + "</td></tr>";
   });
   result += "</tbody></table>";
-  return result;
+  return withClipboardCopy(result, inputList.map(({ Name, Value }) => ({ Name, Value })));
 };
 
 var htmlEscape = function (rawStr) {

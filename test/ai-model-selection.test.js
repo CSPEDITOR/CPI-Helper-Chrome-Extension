@@ -1006,7 +1006,7 @@ test("trace Error button selects Fix with AI and retains the trace tabs on regen
   context.objects = ["Properties", "Headers", "Body", "Response", "Log", "Info", "Changes"].map((label, index) => ({ label, content: `${label} content`, active: index === 0 }));
   const trace = read("scripts/inline-trace.js");
   const start = trace.indexOf("      if (element.Error) {");
-  vm.runInContext(trace.slice(start, trace.indexOf("      return createTabHTML(objects,", start)), context);
+  vm.runInContext(trace.slice(start, trace.indexOf("      const tabs = await createTabHTML(objects,", start)), context);
   const ui = read("scripts/ui.js");
   vm.runInContext(ui.slice(ui.indexOf("async function fillTabContent("), ui.indexOf("// Function to show license popup")), context);
   const tabs = await context.createTabHTML(context.objects, "tracetab-17");

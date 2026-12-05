@@ -1314,21 +1314,20 @@ function formatDuration(durationMs) {
 }
 
 async function errorPopupOpen(MessageGuid) {
+  const rawSteps = [];
   var [resp, customHeaders] = await Promise.all([
-    getMessageProcessingLogRuns(MessageGuid, false),
+    getMessageProcessingLogRuns(MessageGuid, false, { onRawSteps: (steps) => rawSteps.push(...steps) }),
     makeCallPromise("GET", "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/MessageProcessingLogs('" + MessageGuid + "')?$format=json&$expand=CustomHeaderProperties", false)
   ]);
   customHeaders = JSON.parse(customHeaders).d;
 
   //Duration
-  var stepStart = new Date(parseInt(customHeaders.LogStart.substr(6, 13)));
-  stepStart.setTime(stepStart.getTime() - stepStart.getTimezoneOffset() * 60 * 1000);
-  var stepStop = new Date(parseInt(customHeaders.LogEnd.substr(6, 13)));
-  stepStop.setTime(stepStop.getTime() - stepStop.getTimezoneOffset() * 60 * 1000);
+  const stepStart = Number(String(customHeaders.LogStart || "").match(/\d+/)?.[0] ?? NaN);
+  const stepStop = Number(String(customHeaders.LogEnd || "").match(/\d+/)?.[0] ?? NaN);
 
   //custom Headers and Properties
   const propertyArray = [];
-  customHeaders?.CustomHeaderProperties?.results.forEach((element) => propertyArray.push(element?.Name + ": " + element?.Value?.substr(0, 150)));
+  customHeaders?.CustomHeaderProperties?.results?.forEach((element) => propertyArray.push(element?.Name + ": " + String(element?.Value ?? "").substr(0, 150)));
   // Error Collect
   const errorDetails = [];
   if (resp?.length) {
@@ -1348,7 +1347,7 @@ async function errorPopupOpen(MessageGuid) {
   return {
     status: customHeaders.Status,
     customstatus: customHeaders.CustomStatus,
-    duration: formatDuration(stepStop - stepStart),
+    duration: Number.isFinite(stepStart) && Number.isFinite(stepStop) ? formatDuration(stepStop - stepStart) : "Unavailable",
     logStart: customHeaders.LogStart,
     logEnd: customHeaders.LogEnd,
     errors: errorDetails,
@@ -1357,7 +1356,15 @@ async function errorPopupOpen(MessageGuid) {
     step: resp?.find((step) => step.Error),
     rawErrors: (resp || []).filter((step) => step.Error).map((step) => step.Error),
     failedSteps: (resp || []).filter((step) => step.Error),
+    messageMetadata: customHeaders,
+    steps: rawSteps,
   };
+}
+async function copyContext(rawContext, button) {
+  await copyToClipboard(async () => {
+    const raw = typeof rawContext === "function" ? await rawContext() : rawContext;
+    return AiErrorContext.buildClipboardContext(await AiErrorContext.collect(raw));
+  }, button);
 }
 async function copyErrorContext(rawContext, button) {
   const originalLabel = button.innerHTML;
@@ -1409,13 +1416,18 @@ async function popupTable(message, onErrorData) {
     popupHTML += `</div></td></tr>`;
   }
   popupHTML += `<tr><td colspan="2" style="text-align: center; padding: 6px;">
+    <button type="button" class="ui button compact fluid cpiHelper_copyContextBtn" data-message-guid="${message}" title="Copy all available message context without prompts">
+      <i class="copy icon"></i> Copy context
+    </button>`;
+  if (data.errors.length > 0 || /^(FAILED|ESCALATED|RETRY|CANCELLED|ABANDONED)$/.test(data.status)) popupHTML += `
     <button class="ui purple button compact fluid cpiHelper_getAiRecommendationBtn" data-message-guid="${message}">
       <i class="magic icon"></i> Fix with AI
     </button>
     <button type="button" class="ui button compact fluid cpiHelper_copyErrorContextBtn" data-message-guid="${message}" style="margin-top: 6px;" title="Copy a structured troubleshooting report to paste into your chat">
       <i class="copy icon"></i> Copy error context
     </button>
-  </td></tr>`;
+  `;
+  popupHTML += `</td></tr>`;
   popupHTML += `</tbody></table>`;
   return popupHTML;
 }
@@ -1442,7 +1454,7 @@ function apireserror(message) {
             onVisible: () => {
               const errData = errorData;
               const rawContext = {
-                errorMessage: (errData.rawErrors || errData.errors).join("\n") || `CPI Error (Status: ${errData.status}, CustomStatus: ${errData.customstatus})`,
+                errorMessage: (errData.rawErrors || errData.errors).join("\n"),
                 status: errData.status,
                 customStatus: errData.customstatus,
                 stackTrace: (errData.rawErrors || errData.errors).join("\n"),
@@ -1455,7 +1467,16 @@ function apireserror(message) {
                 logStart: errData.logStart,
                 logEnd: errData.logEnd,
                 failedSteps: errData.failedSteps,
+                messageMetadata: errData.messageMetadata,
+                steps: errData.steps,
               };
+              document.querySelectorAll(".cpiHelper_copyContextBtn").forEach((btn) => {
+                if (btn.getAttribute("data-message-guid") !== message) return;
+                btn.onclick = (event) => {
+                  event.stopPropagation();
+                  copyContext(rawContext, btn);
+                };
+              });
               document.querySelectorAll(".cpiHelper_copyErrorContextBtn").forEach((btn) => {
                 if (btn.getAttribute("data-message-guid") !== message) return;
                 btn.onclick = (event) => {

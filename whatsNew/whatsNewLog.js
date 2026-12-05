@@ -1,5 +1,6 @@
 // template = - [header :your header as HTML] [description": "description goes here as HTML] ,... //multiple
 const whats_new_log = `
+- [Feature] Copy context from message details and inline traces as complete JSON without prompts. Copy individual Properties, Headers, Log, Info, Response and Changes tabs.
 - [Fix] Payload viewer: Wrap can be turned back on after being disabled, restoring clipped line starts; older saved wrap settings are read correctly.
 - [Fix] CPI Explorer uses the correct API path on Neo tenants and excludes nested secret values from its index. Older saved indexes are discarded.
 - [Fix] XML to XSD rejects malformed names and attributes, and keeps impossible calendar dates as text.

@@ -36,7 +36,7 @@ async function openInlineTraceStep(e) {
     const evidence = { ...traceEvidence.get(RunId + ":" + ChildCount) };
     const missing = [];
     const base = "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/";
-    const requests = [["logProperties", `MessageProcessingLogRunSteps(RunId='${RunId}',ChildCount=${ChildCount})/?$expand=RunStepProperties&$format=json`]];
+    const requests = [["stepInfo", `MessageProcessingLogRunSteps(RunId='${RunId}',ChildCount=${ChildCount})/?$expand=RunStepProperties&$format=json`]];
     try {
       const traces = JSON.parse(await makeCallPromise("GET", base + `MessageProcessingLogRunSteps(RunId='${RunId}',ChildCount=${ChildCount})/TraceMessages?$format=json`, true)).d.results;
       const trace = traces.sort((a, b) => a.TraceId - b.TraceId)[0];
@@ -53,13 +53,14 @@ async function openInlineTraceStep(e) {
     const pending = requests.filter(([field]) => evidence[field] === undefined);
     const results = await Promise.allSettled(pending.map(async ([field, endpoint]) => {
       const response = await makeCallPromise("GET", base + endpoint, true);
-      return field === "payload" ? response : field === "logProperties" ? JSON.parse(response).d.RunStepProperties.results : JSON.parse(response).d.results;
+      return field === "payload" ? response : field === "stepInfo" ? JSON.parse(response).d : JSON.parse(response).d.results;
     }));
     results.forEach((result, i) => {
       const field = pending[i][0];
       if (result.status === "fulfilled") evidence[field] = result.value;
       else missing.push(`${field} lookup failed`);
     });
+    evidence.logProperties ??= evidence.stepInfo?.RunStepProperties?.results;
     return { ...context, ...evidence, contextNote: [context.contextNote, ...missing].filter(Boolean).join(" ") };
   }
 
@@ -69,18 +70,18 @@ async function openInlineTraceStep(e) {
     inputList = inputList.sort(function (a, b) {
       return a.Name.toLowerCase() > b.Name.toLowerCase() ? 1 : -1;
     });
-    result = `<table class='ui basic striped selectable compact table'>
+    let result = `<table class='ui basic striped selectable compact table'>
     <thead><tr class="blue"><th>Name</th><th>Value</th></tr></thead>
     <tbody>`;
     inputList.forEach((item) => {
       result += "<tr><td>" + htmlEscape(item.Name) + '</td><td style="word-break: break-all;">' + htmlEscape(String(item.Value ?? "")) + "</td></tr>";
     });
     result += "</tbody></table>";
-    return result;
+    return withClipboardCopy(result, inputList);
   };
 
   var formatInfoContent = function (inputList) {
-    valueList = [];
+    const valueList = [];
 
     var stepStart = new Date(parseInt(inputList.StepStart.substr(6, 13)));
     stepStart.setTime(stepStart.getTime() - stepStart.getTimezoneOffset() * 60 * 1000);
@@ -121,17 +122,31 @@ async function openInlineTraceStep(e) {
 
     valueList.push({ Name: "ChildCount", Value: inputList.ChildCount });
 
-    result = `<table class='ui basic striped selectable compact table'><thead><tr class="blue"><th>Name</th><th>Value</th></tr></thead>
+    let result = `<table class='ui basic striped selectable compact table'><thead><tr class="blue"><th>Name</th><th>Value</th></tr></thead>
     <tbody>`;
     valueList.forEach((item) => {
       result += "<tr><td>" + htmlEscape(item.Name) + '</td><td style="word-break: break-all;">' + htmlEscape(String(item.Value ?? "")) + "</td></tr>";
     });
     result += "</tbody></table>";
-    return result;
+    return withClipboardCopy(result, valueList);
   };
 
   //get the content for a tab in a trace popup
   var getTraceTabContent = async function (object) {
+    const evidenceKey = object.runId + ":" + object.childCount;
+    const evidence = traceEvidence.get(evidenceKey) || {};
+    traceEvidence.set(evidenceKey, evidence);
+    // Logs and timing metadata remain useful even when the payload snapshot is gone.
+    if (object.traceType === "logContent" || object.traceType === "info") {
+      const stepInfo = JSON.parse(await makeCallPromise(
+        "GET",
+        "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/MessageProcessingLogRunSteps(RunId='" + object.runId + "',ChildCount=" + object.childCount + ")/?$expand=RunStepProperties&$format=json",
+        true
+      )).d;
+      evidence.stepInfo = stepInfo;
+      evidence.logProperties = stepInfo.RunStepProperties?.results || [];
+      return object.traceType === "info" ? formatInfoContent(stepInfo) : formatLogContent(evidence.logProperties);
+    }
     var traceData = JSON.parse(
       await makeCallPromise("GET", "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/MessageProcessingLogRunSteps(RunId='" + object.runId + "',ChildCount=" + object.childCount + ")/TraceMessages?$format=json", true)
     ).d.results;
@@ -144,9 +159,6 @@ async function openInlineTraceStep(e) {
       //   throw new Error("no trace found");
     }
     var traceId = trace.TraceId;
-    const evidenceKey = object.runId + ":" + object.childCount;
-    const evidence = traceEvidence.get(evidenceKey) || {};
-    traceEvidence.set(evidenceKey, evidence);
     let html = "";
     if (object.traceType == "properties") {
       let elements = JSON.parse(await makeCallPromise("GET", "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/TraceMessages(" + traceId + ")/ExchangeProperties?$format=json", true)).d.results;
@@ -163,30 +175,6 @@ async function openInlineTraceStep(e) {
       let elements = await makeCallPromise("GET", "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/TraceMessages(" + traceId + ")/$value", true);
       evidence.payload = elements;
       html = formatTrace(elements, object.runId + "_" + object.childCount, traceId);
-    }
-
-    if (object.traceType == "logContent") {
-      let elements = JSON.parse(
-        await makeCallPromise(
-          "GET",
-          "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/MessageProcessingLogRunSteps(RunId='" + object.runId + "',ChildCount=" + object.childCount + ")/?$expand=RunStepProperties&$format=json",
-          true
-        )
-      ).d.RunStepProperties.results;
-      evidence.logProperties = elements;
-      html = formatLogContent(elements);
-    }
-
-    if (object.traceType == "info") {
-      let elements = JSON.parse(
-        await makeCallPromise(
-          "GET",
-          "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/MessageProcessingLogRunSteps(RunId='" + object.runId + "',ChildCount=" + object.childCount + ")/?$expand=RunStepProperties&$format=json",
-          true
-        )
-      ).d;
-      evidence.logProperties = elements.RunStepProperties?.results;
-      html = formatInfoContent(elements);
     }
 
     return html;
@@ -223,16 +211,22 @@ async function openInlineTraceStep(e) {
     //https://p0349-tmn.hci.eu1.hana.ondemand.com/itspaces/odata/api/v1/MessageProcessingLogRunSteps(RunId='AF57ga2G45vKDTfn7zqO0zwJ9n93',ChildCount=17)/TraceMessages?$format=json
     // one tab set (Properties, Headers, Body, Log, Info) per execution of the step. a step behind a splitter can run
     // thousands of times: the tab sets are built only when a run is opened, with many runs a run picker replaces the tabs
-    const runTabs = (element) => {
+    const runTabs = async (element) => {
+      const rememberEvidence = (field) => (value) => {
+        const key = element.RunId + ":" + element.ChildCount;
+        const evidence = traceEvidence.get(key) || {};
+        evidence[field] = value;
+        traceEvidence.set(key, evidence);
+      };
       const objects = [
         { label: "Properties", content: getTraceTabContent, active: true, childCount: element.ChildCount, runId: element.RunId, traceType: "properties" },
         { label: "Headers", content: getTraceTabContent, active: false, childCount: element.ChildCount, runId: element.RunId, traceType: "headers" },
         { label: "Body", content: getTraceTabContent, active: false, childCount: element.ChildCount, runId: element.RunId, traceType: "trace" },
         // calls to a receiver: what came back
-        ...(findCallSubSteps(element).length ? [{ label: "Response", content: async () => createCallResponse(element), active: false }] : []),
+        ...(findCallSubSteps(element).length ? [{ label: "Response", content: async () => createCallResponse(element, rememberEvidence("response")), active: false }] : []),
         { label: "Log", content: getTraceTabContent, active: false, childCount: element.ChildCount, runId: element.RunId, traceType: "logContent" },
         { label: "Info", content: getTraceTabContent, active: false, childCount: element.ChildCount, runId: element.RunId, traceType: "info" },
-        { label: 'Changes <span class="cpiHelper_experimental" title="Experimental, feedback welcome">experimental</span>', content: async () => createStepChanges(element), active: false },
+        { label: 'Changes <span class="cpiHelper_experimental" title="Experimental, feedback welcome">experimental</span>', content: async () => createStepChanges(element, rememberEvidence("changes")), active: false },
       ];
       if (element.Error) {
         const runId = element.RunId;
@@ -305,7 +299,23 @@ async function openInlineTraceStep(e) {
           active: false,
         });
       }
-      return createTabHTML(objects, "tracetab-" + element.ChildCount);
+      const tabs = await createTabHTML(objects, "tracetab-" + element.ChildCount);
+      const container = document.createElement("div");
+      const copyButton = createClipboardCopyButton(async () => {
+        const raw = await collectClipboardTraceEvidence({
+          messageGuid: messageguid,
+          integrationFlowName: cpiData.integrationFlowId,
+          messageMetadata: logleveldata,
+          step: element,
+          errorMessage: element.Error || "",
+          contextNote: "Trace properties and body describe the snapshot before this step, not the receiver response.",
+        });
+        return AiErrorContext.buildClipboardContext(await AiErrorContext.collect(raw));
+      }, "Copy context", "Copy all available step context without prompts");
+      copyButton.classList.add("cpiHelper_copyContextBtn");
+      container.appendChild(copyButton);
+      container.appendChild(tabs);
+      return container;
     };
 
     async function loginformation() {
@@ -802,7 +812,7 @@ function parseHeaderLines(text) {
 }
 
 // "Response" tab of an adapter call: status, body and headers of what the receiver sent back
-async function createCallResponse(element) {
+async function createCallResponse(element, onEvidence = () => {}) {
   element = findCallStep(element) || element;
   const base = "/" + cpiData.urlExtension + cpiData.runtimePathExtension + "odata/api/v1/";
   const subSteps = findCallSubSteps(element);
@@ -888,11 +898,14 @@ async function createCallResponse(element) {
   section("Response headers", formatHeadersAndPropertiesToTable(responseHeaders ?? responseTrace?.headers ?? []));
   if (requestHeaders) section("Request headers", formatHeadersAndPropertiesToTable(requestHeaders));
   if (more.length) section("More from the adapter", formatHeadersAndPropertiesToTable(more));
+  const evidence = { summary, body, responseHeaders: responseHeaders ?? responseTrace?.headers ?? [], requestHeaders, adapterProperties: properties };
+  onEvidence(evidence);
+  container.prepend(createClipboardCopyButton(evidence, "Copy", "Copy all response contents to clipboard"));
   return container;
 }
 
 // "Changes" tab: what the step did to body, headers and properties, as a side by side diff
-async function createStepChanges(element) {
+async function createStepChanges(element, onEvidence = () => {}) {
   const container = document.createElement("div");
   container.className = "cpiHelper_changes";
   container.innerHTML = '<div class="cpiHelper_infoPopUp_content">Please Wait...</div>';
@@ -940,6 +953,9 @@ async function createStepChanges(element) {
     </div>
     <div class="cpiHelper_changes_labels"><span>Before this step</span><span></span></div>
     <div class="cpiHelper_changes_diff"><div class="cpiHelper_changes_side"></div><div class="cpiHelper_changes_side"></div></div>`;
+  const evidence = { before, after, nextStep };
+  onEvidence(evidence);
+  container.querySelector(".cpiHelper_changes_bar").appendChild(createClipboardCopyButton(evidence, "Copy", "Copy body, headers and properties before and after this step"));
   container.querySelector(".cpiHelper_changes_labels span:last-child").textContent = `After this step (before "${stepLabel(nextStep)}")`;
   const info = container.querySelector(".cpiHelper_changes_info");
   const summary = Object.entries(views)

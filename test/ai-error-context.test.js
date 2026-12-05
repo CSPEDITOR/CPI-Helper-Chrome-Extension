@@ -23,6 +23,46 @@ function loadScriptResolvers(context) {
   vm.runInContext(debuggerSource.slice(debuggerSource.indexOf("function resolveScriptUrl("), debuggerSource.indexOf("async function resolveTransferData(")), context);
 }
 
+test("plain context preserves all values without prompts, masking, or truncation", () => {
+  const context = load({ cpiData: { integrationFlowId: "Flow", flowData: { artifactInformation: { version: "1" } } } });
+  const raw = {
+    status: "COMPLETED", payload: "x".repeat(150000),
+    properties: Array.from({ length: 150 }, (_, i) => ({ Name: `property${i}`, Value: `value${i}` })),
+    headers: [{ Name: "Authorization", Value: "Bearer original-value" }],
+    configuration: { nested: { a: { b: { c: { d: { e: "kept" } } } } } },
+    empty: "", zero: 0, disabled: false,
+  };
+  const report = context.AiErrorContext.buildClipboardContext(raw);
+  const data = JSON.parse(report);
+  for (const [key, value] of Object.entries(raw)) assert.deepEqual(data[key], value);
+  assert.equal(data.integrationFlowName, "Flow");
+  assert.equal(data.artifactInformation.version, "1");
+  assert.equal(data.errorMessage, undefined);
+  assert.equal(data.diagnostics, undefined);
+});
+
+test("plain copy restores its button on success and clipboard failure", async () => {
+  for (const fails of [false, true]) {
+    const copied = [];
+    const toasts = [];
+    const context = load({
+      navigator: { clipboard: { writeText: async (text) => { if (fails) throw new Error("denied"); copied.push(text); } } },
+      showToast: (...args) => toasts.push(args),
+    });
+    const tools = fs.readFileSync(path.join(__dirname, "..", "common", "tools.js"), "utf8");
+    vm.runInContext(tools.slice(tools.indexOf("async function copyToClipboard("), tools.indexOf("function createClipboardCopyButton(")), context);
+    const script = source("contentScript.js");
+    vm.runInContext(script.slice(script.indexOf("async function copyContext("), script.indexOf("async function copyErrorContext(")), context);
+    const button = { innerHTML: "Copy context", disabled: false };
+    await context.copyContext(async () => ({ status: "COMPLETED", payload: "original body" }), button);
+    assert.equal(button.disabled, false);
+    assert.equal(button.innerHTML, "Copy context");
+    assert.equal(copied.length, fails ? 0 : 1);
+    if (!fails) assert.deepEqual(JSON.parse(copied[0]), { status: "COMPLETED", payload: "original body" });
+    assert.match(toasts[0][0], fails ? /Unable to copy/ : /Copied/);
+  }
+});
+
 test("clipboard report preserves extensive evidence beyond the compact model request", () => {
   const context = load();
   const raw = {
@@ -191,6 +231,53 @@ test("sidebar error section places clipboard action alongside Fix with AI", asyn
   assert.match(markup, /cpiHelper_copyErrorContextBtn[^>]*data-message-guid="selected-message"/);
 });
 
+test("successful message details offer plain context with no error actions", async () => {
+  const context = load({
+    errorPopupOpen: async () => ({ status: "COMPLETED", customstatus: "", duration: "1ms", errors: [], property: [] }),
+    log: { debug() {} }, getStatusColor: () => "green", getStatusIcon: () => "",
+  });
+  const script = source("contentScript.js");
+  vm.runInContext(script.slice(script.indexOf("async function popupTable("), script.indexOf("function apireserror(")), context);
+  const markup = await context.popupTable("successful-message");
+  assert.match(markup, /cpiHelper_copyContextBtn[^>]*data-message-guid="successful-message"/);
+  assert.doesNotMatch(markup, /Fix with AI|Copy error context/);
+});
+
+test("failed messages keep error actions even when no step error was logged", async () => {
+  const context = load({
+    errorPopupOpen: async () => ({ status: "FAILED", customstatus: "", duration: "1ms", errors: [], property: [] }),
+    log: { debug() {} }, getStatusColor: () => "red", getStatusIcon: () => "",
+  });
+  const script = source("contentScript.js");
+  vm.runInContext(script.slice(script.indexOf("async function popupTable("), script.indexOf("function apireserror(")), context);
+  assert.match(await context.popupTable("failed-message"), /Copy context[\s\S]*Fix with AI[\s\S]*Copy error context/);
+});
+
+test("processing message details retain full metadata without an end time", async () => {
+  const metadata = { Status: "PROCESSING", LogStart: "/Date(1000)/", CustomHeaderProperties: { results: [{ Name: "Full", Value: "v".repeat(200) }] } };
+  const steps = [{ StepId: "finished-step", StepStop: "/Date(1500)/" }, { StepId: "active-step", StepStop: null }];
+  const context = load({
+    cpiData: { urlExtension: "", runtimePathExtension: "" },
+    RUN_STEPS_MAX: 5000,
+    getRunStepsFirstPageSize: async () => 300,
+    makeCallPromise: async (method, url) => {
+      if (url.includes("/Runs?")) return JSON.stringify({ d: { results: [{ Id: "run", OverallState: "PROCESSING" }] } });
+      if (url.includes("/RunSteps?")) return JSON.stringify({ d: { results: steps } });
+      return JSON.stringify({ d: metadata });
+    },
+  });
+  const script = source("contentScript.js");
+  vm.runInContext(script.slice(script.indexOf("async function getMessageProcessingLogRuns("), script.indexOf("//function to get the current artifact name")), context);
+  vm.runInContext(script.slice(script.indexOf("async function errorPopupOpen("), script.indexOf("async function copyContext(")), context);
+  const data = await context.errorPopupOpen("processing-message");
+  assert.equal(data.duration, "Unavailable");
+  assert.deepEqual(plain(data.messageMetadata), metadata);
+  assert.deepEqual(plain(data.steps), steps);
+  const exported = JSON.parse(context.AiErrorContext.buildClipboardContext(data));
+  assert.equal(exported.steps[1].StepId, "active-step");
+  assert.equal(exported.steps[1].StepStop, null);
+});
+
 test("trace Error copy button retains its selected step and does not select the AI tab", async () => {
   let copied;
   const context = load({
@@ -205,7 +292,7 @@ test("trace Error copy button retains its selected step and does not select the 
   });
   const trace = source("inline-trace.js");
   const start = trace.indexOf("      if (element.Error) {");
-  vm.runInContext(trace.slice(start, trace.indexOf("      return createTabHTML(objects,", start)), context);
+  vm.runInContext(trace.slice(start, trace.indexOf("      const tabs = await createTabHTML(objects,", start)), context);
   const copyButton = context.objects[0].content.children[2];
   assert.match(copyButton.innerHTML, /Copy error context/);
   context.runId = "other-run";

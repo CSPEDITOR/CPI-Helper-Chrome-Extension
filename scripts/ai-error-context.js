@@ -199,13 +199,14 @@ var AiErrorContext = (function () {
       context.configuration = model.allAttributes;
       context.step = { ...raw.step, StepName: raw.step.StepName || model.displayName };
     }
-    if (!/groovy|script|No such property/i.test(raw.errorMessage || "") || raw.scriptSource) return context;
+    if (raw.scriptSource) return context;
     const debug = window.currentGroovyDebugData;
     if (debug && debug.messageGuid === raw.messageGuid && debug.stepId === stepId && debug.groovyScript && !debug.groovyScript.startsWith("// Script content not available")) {
       context.scriptSource = debug.groovyScript;
       context.scriptName = debug.scriptInfo?.scriptPath;
       return context;
     }
+    if (!/groovy|script|No such property/i.test(raw.errorMessage || "")) return context;
     const knownElement = matchingDesign ? design.groovyElements?.find((item) => item.id === stepId) : null;
     const matchingArtifact = typeof cpiData !== "undefined" && raw.integrationFlowName === cpiData.integrationFlowId;
     let artifactId = matchingDesign ? design.artifactId : null;
@@ -384,5 +385,15 @@ var AiErrorContext = (function () {
     ].join("\n");
   }
 
-  return { build, collect, fit, redact, buildClipboardReport, MAX_CONTEXT_CHARS };
+  // A plain export has no model instructions, evidence selection, masking or size limits.
+  function buildClipboardContext(raw = {}) {
+    return JSON.stringify({
+      integrationFlowName: typeof cpiData !== "undefined" ? cpiData.integrationFlowId : undefined,
+      artifactType: typeof cpiData !== "undefined" ? cpiData.currentArtifactType : undefined,
+      artifactInformation: typeof cpiData !== "undefined" ? cpiData.flowData?.artifactInformation : undefined,
+      ...raw,
+    }, null, 2);
+  }
+
+  return { build, collect, fit, redact, buildClipboardReport, buildClipboardContext, MAX_CONTEXT_CHARS };
 })();
